@@ -1,4 +1,4 @@
-"""Location update filtering, privacy settings, car preview and error parsing."""
+"""Location update filtering, privacy settings and error parsing."""
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock
 from polestar_api.backend import C3
 from polestar_api.codec import encode_bool, encode_int32, encode_message, encode_string
 from polestar_api.models.common import Coordinate, Location, Timestamp, select_location_update
-from polestar_api.models.mycars import CarPreview
 from polestar_api.models.privacy import PrivacySetting, PrivacySettingType
 from polestar_api.services.errors import parse_errors
 from polestar_api.services.location import _parse_location_message
@@ -107,30 +106,6 @@ async def test_privacy_stream_request_and_parse(monkeypatch):
     assert path == "/userServices.PrivacySettings/GetPrivacySettingsV2Stream"
     assert request == encode_string(1, "VIN1")
     assert metadata["vin"] == "VIN1"
-
-
-async def test_car_preview(monkeypatch):
-    connection = SimpleNamespace(backend=C3, channel=object(), get_metadata=AsyncMock(return_value={}))
-    preview = (
-        encode_string(1, "VIN1") + encode_bool(2, True) + encode_string(5, "Polestar 4")
-        + encode_string(6, "2026") + encode_string(7, "DK") + encode_message(8, b"\x08\x01")
-        + encode_string(10, "814")
-    )
-    rpc = AsyncMock(return_value=encode_message(1, preview))
-    monkeypatch.setattr("polestar_api.services.mycars.grpc_call.unary_unary", rpc)
-    result = await MyCarsServiceClient(connection, "VIN1").get_car_preview()
-    assert isinstance(result, CarPreview)
-    assert (result.vehicle_type_name, result.model_year, result.market, result.vehicle_type_code) == (
-        "Polestar 4", "2026", "DK", "814",
-    )
-    assert result.has_owner is True
-    assert rpc.call_args.args[1] == "/car_information.CarInformation/GetCarPreview"
-
-
-async def test_car_preview_empty(monkeypatch):
-    connection = SimpleNamespace(backend=C3, channel=object(), get_metadata=AsyncMock(return_value={}))
-    monkeypatch.setattr("polestar_api.services.mycars.grpc_call.unary_unary", AsyncMock(return_value=b""))
-    assert await MyCarsServiceClient(connection, "VIN1").get_car_preview() is None
 
 
 def _ts(secs):

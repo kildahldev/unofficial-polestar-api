@@ -38,7 +38,7 @@ from polestar_api.models.errors import CommandError
 from polestar_api.models.exterior import ExteriorStatus
 from polestar_api.models.health import Health
 from polestar_api.models.invocation import InvocationStatus
-from polestar_api.models.mycars import CarPreview, MyCarEntry
+from polestar_api.models.mycars import MyCarEntry
 from polestar_api.models.odometer import OdometerStatus
 from polestar_api.models.ota import CarSoftwareInfo, Scheduler, SoftwareState
 from polestar_api.models.parking_climate_timer import (
@@ -173,8 +173,6 @@ class PolestarCoordinator(DataUpdateCoordinator[PolestarVehicleData]):
         self._unsupported_streams: set[str] = set()
         self._unsupported_commands: set[str] = set()
         self.charge_amp_limits: ChargeAmpLimits | None = None
-        # Fetched once at setup; used as the device model when the vehicle list has none.
-        self.car_preview: CarPreview | None = None
 
     @staticmethod
     def _command_succeeded(response: Any) -> bool:

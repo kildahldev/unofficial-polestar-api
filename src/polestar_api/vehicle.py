@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
 
@@ -28,7 +30,7 @@ from .models.health import Health
 from .models.honkflash import HonkFlashAction, HonkAndFlashResponse
 from .models.locks import CarLockResponse, CarUnlockResponse, LockAlarmLevel, LockFeedback, UnlockFeedback, TrunkUnlockResponse
 from .models.errors import CommandError
-from .models.mycars import CarPreview, MyCarEntry
+from .models.mycars import MyCarEntry
 from .models.privacy import PrivacySetting, PrivacySettingType
 from .models.odometer import OdometerStatus
 from .models.wakeup import WakeUpReason, WakeUpResponse
@@ -58,6 +60,8 @@ from .services.weather import WeatherServiceClient
 
 if TYPE_CHECKING:
     from .connection import GrpcConnection
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class Vehicle:
@@ -368,9 +372,20 @@ class Vehicle:
         """
         return await self._mycars.get_mycars()
 
-    async def get_car_preview(self) -> CarPreview | None:
-        """Vehicle type name (e.g. ``"Polestar 4"``), model year, and market."""
-        return await self._mycars.get_car_preview()
+    async def async_load_model_name(self) -> None:
+        """Fill in ``model_name`` from MyCars when discovery did not provide it.
+
+        The vehicle list can return only the VIN. A failure leaves the vehicle unchanged.
+        """
+        if self.model_name:
+            return
+        try:
+            entry = await asyncio.wait_for(self.get_mycars(), timeout=15)
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("Could not load the model name from MyCars", exc_info=True)
+            return
+        if entry is not None and entry.details is not None and entry.details.model_name:
+            self.model_name = entry.details.model_name
 
     # -- Privacy --
 

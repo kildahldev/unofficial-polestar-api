@@ -59,16 +59,10 @@ class PolestarEntity(CoordinatorEntity[PolestarCoordinator]):
         super().__init__(coordinator)
         self._vehicle = coordinator.vehicle
 
-    def _preview_model_name(self) -> str | None:
-        """Model name from GetCarPreview, used when the vehicle list has none."""
-        preview = getattr(self.coordinator, "car_preview", None)
-        return (preview.vehicle_type_name or None) if preview else None
-
     @property
     def device_info(self) -> DeviceInfo:
         v = self._vehicle
-        model = v.model_name or self._preview_model_name()
-        name_parts = [_device_name_prefix(model)]
+        name_parts = [_device_name_prefix(v.model_name)]
         if v.registration_no:
             name_parts.append(f"({v.registration_no})")
         else:
@@ -78,7 +72,7 @@ class PolestarEntity(CoordinatorEntity[PolestarCoordinator]):
             identifiers={(DOMAIN, v.vin)},
             name=" ".join(name_parts),
             manufacturer="Polestar",
-            model=model,
+            model=v.model_name,
             serial_number=v.vin,
             sw_version=(
                 self.coordinator.installed_version_cache
