@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from contextlib import aclosing
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from grpclib.exceptions import StreamTerminatedError
+
 from .. import grpc as grpc_call
+from ..wire import ProtoMessage
 from ..models.honkflash import HonkAndFlashRequest, HonkAndFlashResponse, HonkFlashAction
-from ..models.invocation import InvocationRequest
+from ..models.invocation import InvocationRequest, InvocationResponse, InvocationStatus
 from ..models.locks import (
     CarLockRequest,
     CarLockResponse,
@@ -33,12 +40,48 @@ from ..exceptions import ApiError
 if TYPE_CHECKING:
     from ..connection import GrpcConnection
 
+_LOGGER = logging.getLogger(__name__)
+
+# How long to keep reading a command's status updates before settling for the
+# last good one.  Kept below the integration's 30 s command timeout.
+DEFAULT_COMMAND_TIMEOUT = 20.0
+
+# Statuses that are progress, not a result.  Anything else (car offline,
+# timeouts, not allowed, ...) is an error and ends the command, as in the app.
+_PROGRESS_STATUSES = frozenset({
+    InvocationStatus.SENT,
+    InvocationStatus.DELIVERED,
+    InvocationStatus.SUCCESS,
+})
+
+
+@dataclass(frozen=True)
+class _Envelope(ProtoMessage, schema={1: "response"}):
+    """Field 1 of every command response is the shared InvocationResponse."""
+
+    response: InvocationResponse | None = None
+
+
+def _status_of(message: bytes) -> InvocationStatus | None:
+    try:
+        envelope = _Envelope.from_bytes(message)
+    except Exception:  # noqa: BLE001 - unparseable: treat as unknown progress
+        return None
+    return envelope.response.status if envelope.response else None
+
+
 class InvocationServiceClient:
     """Car command service — lock, unlock, climate, windows, pre-cleaning, honk/flash."""
 
-    def __init__(self, connection: GrpcConnection, vin: str) -> None:
+    def __init__(
+        self,
+        connection: GrpcConnection,
+        vin: str,
+        command_timeout: float = DEFAULT_COMMAND_TIMEOUT,
+    ) -> None:
         self._connection = connection
         self._vin = vin
+        self._command_timeout = command_timeout
 
     @property
     def _svc(self) -> str:
@@ -48,16 +91,50 @@ class InvocationServiceClient:
         return InvocationRequest(vin=self._vin)
 
     async def _call(self, method: str, request_bytes: bytes) -> bytes:
+        """Send a command and follow its status updates until the car is done.
+
+        The server streams progress (SENT, DELIVERED, SUCCESS) and closes the
+        stream when the command has finished.  Like the Polestar app, read the
+        stream and stop at the first SUCCESS or error status; otherwise return
+        the last update when the stream closes.  If the stream stays open longer than the
+        command timeout, settle for the last update received.
+        """
         metadata = await self._connection.get_metadata(self._vin)
         metadata["vin"] = self._vin
-        async for response in grpc_call.unary_stream(
-            self._connection.channel,
-            f"{self._svc}/{method}",
-            request_bytes,
-            metadata=metadata,
-        ):
-            return response
-        raise ApiError(f"{method} returned no invocation response")
+        last: bytes | None = None
+        try:
+            async with asyncio.timeout(self._command_timeout):
+                async with aclosing(grpc_call.unary_stream(
+                    self._connection.channel,
+                    f"{self._svc}/{method}",
+                    request_bytes,
+                    metadata=metadata,
+                )) as stream:
+                    async for message in stream:
+                        last = message
+                        status = _status_of(message)
+                        _LOGGER.debug("%s status: %s", method, status)
+                        if status is InvocationStatus.SUCCESS:
+                            return message
+                        if status is not None and status not in _PROGRESS_STATUSES:
+                            return message
+        except TimeoutError:
+            if last is None:
+                raise
+            _LOGGER.debug(
+                "%s still open after %.0fs; using last status %s",
+                method, self._command_timeout, _status_of(last),
+            )
+        except StreamTerminatedError as err:
+            # Seen live on Unlock: the server sends SENT, the car unlocks, and
+            # the stream is then reset (~40 s later) instead of closing.  The
+            # command was accepted, so keep the last status we got.
+            if last is None:
+                raise
+            _LOGGER.debug("%s stream reset after %s: %s", method, _status_of(last), err)
+        if last is None:
+            raise ApiError(f"{method} returned no invocation response")
+        return last
 
     async def lock(
         self,
